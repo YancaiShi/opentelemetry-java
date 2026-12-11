@@ -18,10 +18,12 @@ import io.opentelemetry.sdk.common.export.GrpcResponse;
 import io.opentelemetry.sdk.common.export.GrpcStatusCode;
 import io.opentelemetry.sdk.common.export.MessageWriter;
 import io.opentelemetry.sdk.common.export.RetryPolicy;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.security.Security;
 import java.time.Duration;
 import java.util.Collections;
@@ -33,7 +35,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import okhttp3.Headers;
@@ -42,6 +46,8 @@ import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import okio.Buffer;
+import okio.ForwardingSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -500,5 +506,56 @@ class OkHttpGrpcSenderTest {
     public int getContentLength() {
       return 0;
     }
+  }
+
+  @Test
+  void decompressGzip_closesGzipSourceOnSuccessLimitAndError() throws Exception {
+    ByteArrayOutputStream raw = new ByteArrayOutputStream();
+    try (GZIPOutputStream gz = new GZIPOutputStream(raw)) {
+      gz.write("hello-grpc-gzip".getBytes(StandardCharsets.UTF_8));
+    }
+    byte[] gzipped = raw.toByteArray();
+
+    AtomicBoolean closedOnSuccess = new AtomicBoolean();
+    Buffer ok =
+        OkHttpGrpcSender.decompressGzip(
+            new ForwardingSource(new Buffer().write(gzipped)) {
+              @Override
+              public void close() throws IOException {
+                closedOnSuccess.set(true);
+                super.close();
+              }
+            },
+            Long.MAX_VALUE);
+    assertThat(closedOnSuccess.get()).isTrue();
+    assertThat(ok.readUtf8()).isEqualTo("hello-grpc-gzip");
+
+    AtomicBoolean closedOnLimit = new AtomicBoolean();
+    Buffer truncated =
+        OkHttpGrpcSender.decompressGzip(
+            new ForwardingSource(new Buffer().write(gzipped)) {
+              @Override
+              public void close() throws IOException {
+                closedOnLimit.set(true);
+                super.close();
+              }
+            },
+            4);
+    assertThat(closedOnLimit.get()).isTrue();
+    assertThat(truncated.size()).isGreaterThan(4);
+
+    AtomicBoolean closedOnError = new AtomicBoolean();
+    assertThatThrownBy(() ->
+            OkHttpGrpcSender.decompressGzip(
+                new ForwardingSource(new Buffer().write(new byte[] {0x1f, (byte) 0x8b, 0x00})) {
+                  @Override
+                  public void close() throws IOException {
+                    closedOnError.set(true);
+                    super.close();
+                  }
+                },
+                Long.MAX_VALUE))
+        .isInstanceOf(IOException.class);
+    assertThat(closedOnError.get()).isTrue();
   }
 }

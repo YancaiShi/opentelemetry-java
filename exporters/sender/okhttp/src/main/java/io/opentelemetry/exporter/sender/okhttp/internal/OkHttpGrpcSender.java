@@ -68,6 +68,7 @@ import okhttp3.ResponseBody;
 import okhttp3.TlsVersion;
 import okio.Buffer;
 import okio.GzipSource;
+import okio.Source;
 
 /**
  * A {@link GrpcSender} which uses OkHttp instead of grpc-java.
@@ -376,14 +377,7 @@ public final class OkHttpGrpcSender implements GrpcSender {
           return;
         }
         try {
-          GzipSource gzipSource = new GzipSource(wireBuffer);
-          Buffer decompressedBuffer = new Buffer();
-          while (decompressedBuffer.size() <= maxResponseBodySize) {
-            long n = gzipSource.read(decompressedBuffer, readUpTo - decompressedBuffer.size());
-            if (n == -1L) {
-              break;
-            }
-          }
+          Buffer decompressedBuffer = decompressGzip(wireBuffer, maxResponseBodySize);
           if (decompressedBuffer.size() > maxResponseBodySize) {
             onResponse.accept(responseMessageTooLarge(maxResponseBodySize), false);
             return;
@@ -397,6 +391,23 @@ public final class OkHttpGrpcSender implements GrpcSender {
           ImmutableGrpcResponse.create(grpcStatus(response), grpcMessage(response), bodyBytes),
           true);
     }
+  }
+
+  // Visible for testing
+  static Buffer decompressGzip(Source source, long maxResponseBodySize) throws IOException {
+    long readUpTo =
+        maxResponseBodySize == Long.MAX_VALUE ? Long.MAX_VALUE : maxResponseBodySize + 1;
+    Buffer decompressedBuffer = new Buffer();
+    // GzipSource owns a native Inflater that must be released on every path.
+    try (GzipSource gzipSource = new GzipSource(source)) {
+      while (decompressedBuffer.size() <= maxResponseBodySize) {
+        long n = gzipSource.read(decompressedBuffer, readUpTo - decompressedBuffer.size());
+        if (n == -1L) {
+          break;
+        }
+      }
+    }
+    return decompressedBuffer;
   }
 
   private static GrpcResponse responseMessageTooLarge(long maxResponseBodySize) {

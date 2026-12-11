@@ -16,6 +16,8 @@ import io.opentelemetry.exporter.internal.TlsUtil;
 import io.opentelemetry.sdk.common.CompletableResultCode;
 import io.opentelemetry.sdk.common.export.HttpResponse;
 import io.opentelemetry.sdk.common.export.MessageWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
@@ -32,7 +34,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
 import javax.annotation.Nullable;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -42,6 +46,15 @@ import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
+import okhttp3.MediaType;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
+import okio.BufferedSource;
+import okio.ForwardingSource;
+import okio.Okio;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
@@ -395,5 +408,107 @@ class OkHttpHttpSenderTest {
     } finally {
       Security.setProperty("ssl.TrustManagerFactory.algorithm", originalAlgorithm);
     }
+  }
+
+  @Test
+  void handleResponse_gzipResponse_closesGzipSource() throws Exception {
+    byte[] gzipped = gzip("hello-gzip".getBytes(StandardCharsets.UTF_8));
+    verifyGzipResponseClosesSource(gzipped, Long.MAX_VALUE, /* expectError= */ false, "hello-gzip");
+    verifyGzipResponseClosesSource(gzipped, 4, /* expectError= */ true, null);
+    verifyGzipResponseClosesSource(
+        new byte[] {0x1f, (byte) 0x8b, 0x00}, Long.MAX_VALUE, /* expectError= */ false, "");
+  }
+
+  private static void verifyGzipResponseClosesSource(
+      byte[] wireBytes,
+      long maxResponseBodySize,
+      boolean expectError,
+      @Nullable String expectedBody) {
+    AtomicBoolean sourceClosed = new AtomicBoolean();
+    AtomicBoolean sourceClosedBeforeBodyClose = new AtomicBoolean();
+    BufferedSource bufferedSource =
+        Okio.buffer(
+            new ForwardingSource(new Buffer().write(wireBytes)) {
+              @Override
+              public void close() throws IOException {
+                sourceClosed.set(true);
+                super.close();
+              }
+            });
+    ResponseBody responseBody =
+        new ResponseBody() {
+          @Override
+          public MediaType contentType() {
+            return MediaType.get("text/plain");
+          }
+
+          @Override
+          public long contentLength() {
+            return wireBytes.length;
+          }
+
+          @Override
+          public BufferedSource source() {
+            return bufferedSource;
+          }
+
+          @Override
+          public void close() {
+            sourceClosedBeforeBodyClose.set(sourceClosed.get());
+            super.close();
+          }
+        };
+    Response response =
+        new Response.Builder()
+            .request(new Request.Builder().url("http://localhost/").build())
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .header("Content-Encoding", "gzip")
+            .body(responseBody)
+            .build();
+    OkHttpHttpSender sender =
+        new OkHttpHttpSender(
+            URI.create("http://localhost"),
+            "text/plain",
+            null,
+            Duration.ofSeconds(10),
+            Duration.ofSeconds(10),
+            Collections::emptyMap,
+            null,
+            null,
+            null,
+            null,
+            null,
+            maxResponseBodySize,
+            null);
+    AtomicReference<HttpResponse> responseRef = new AtomicReference<>();
+    AtomicReference<Throwable> errorRef = new AtomicReference<>();
+
+    try {
+      sender.handleResponse(response, responseRef::set, errorRef::set);
+      assertThat(sourceClosedBeforeBodyClose.get())
+          .withFailMessage("GzipSource was not closed before ResponseBody.close()")
+          .isTrue();
+      if (expectError) {
+        assertThat(errorRef.get()).isInstanceOf(IOException.class);
+        assertThat(responseRef.get()).isNull();
+      } else {
+        assertThat(errorRef.get()).isNull();
+        assertThat(responseRef.get()).isNotNull();
+        assertThat(new String(responseRef.get().getResponseBody(), StandardCharsets.UTF_8))
+            .isEqualTo(expectedBody);
+      }
+    } finally {
+      sender.shutdown();
+    }
+  }
+
+  private static byte[] gzip(byte[] content) throws IOException {
+    ByteArrayOutputStream raw = new ByteArrayOutputStream();
+    try (GZIPOutputStream gz = new GZIPOutputStream(raw)) {
+      gz.write(content);
+    }
+    return raw.toByteArray();
   }
 }

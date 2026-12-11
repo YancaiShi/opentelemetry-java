@@ -194,7 +194,8 @@ public final class OkHttpHttpSender implements HttpSender {
     }
   }
 
-  private void handleResponse(
+  // Visible for testing
+  void handleResponse(
       Response response, Consumer<HttpResponse> onResponse, Consumer<Throwable> onError) {
     try (ResponseBody body = response.body()) {
       String contentEncoding = response.header("Content-Encoding");
@@ -214,8 +215,8 @@ public final class OkHttpHttpSender implements HttpSender {
       long readUpTo =
           maxResponseBodySize == Long.MAX_VALUE ? Long.MAX_VALUE : maxResponseBodySize + 1;
       Buffer buffer = new Buffer();
-      try {
-        Source source = decompress ? new GzipSource(body.source()) : body.source();
+      // GzipSource owns a native Inflater that must be released on every path.
+      try (Source source = decompress ? new GzipSource(body.source()) : body.source()) {
         while (buffer.size() <= maxResponseBodySize) {
           long n = source.read(buffer, readUpTo - buffer.size());
           if (n == -1L) {
