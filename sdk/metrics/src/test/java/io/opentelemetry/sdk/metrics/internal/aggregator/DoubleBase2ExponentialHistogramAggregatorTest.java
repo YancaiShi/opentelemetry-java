@@ -589,4 +589,52 @@ class DoubleBase2ExponentialHistogramAggregatorTest {
     assertThat(point.getSum()).isCloseTo(13.503, Offset.offset(0.0001));
     assertThat(point.getCount()).isEqualTo(6);
   }
+
+  @ParameterizedTest
+  @EnumSource(MemoryMode.class)
+  void testRecordNegativeZero(MemoryMode memoryMode) {
+    initialize(memoryMode);
+    AggregatorHandle<ExponentialHistogramPointData> aggregatorHandle = aggregator.createHandle(0);
+
+    aggregatorHandle.recordDouble(-0.0, Attributes.empty(), Context.current());
+
+    ExponentialHistogramPointData point =
+        aggregatorHandle.aggregateThenMaybeReset(0, 1, Attributes.empty(), /* reset= */ true);
+    assertThat(point).isNotNull();
+    assertThat(point.getCount()).isEqualTo(1);
+    assertThat(point.getZeroCount()).isEqualTo(1);
+    assertThat(point.getPositiveBuckets().getTotalCount()).isEqualTo(0);
+    assertThat(point.getNegativeBuckets().getTotalCount()).isEqualTo(0);
+    assertThat(point.hasMin()).isTrue();
+    assertThat(point.hasMax()).isTrue();
+    assertThat(point.getMin()).isEqualTo(0.0);
+    assertThat(point.getMax()).isEqualTo(0.0);
+  }
+
+  @ParameterizedTest
+  @EnumSource(MemoryMode.class)
+  void testNegativeOnlyMinMaxAndReset(MemoryMode memoryMode) {
+    initialize(memoryMode);
+    AggregatorHandle<ExponentialHistogramPointData> aggregatorHandle = aggregator.createHandle(0);
+
+    aggregatorHandle.recordDouble(-10.0, Attributes.empty(), Context.current());
+    aggregatorHandle.recordDouble(-2.5, Attributes.empty(), Context.current());
+
+    ExponentialHistogramPointData first =
+        aggregatorHandle.aggregateThenMaybeReset(0, 1, Attributes.empty(), /* reset= */ true);
+    assertThat(first).isNotNull();
+    assertThat(first.hasMin()).isTrue();
+    assertThat(first.hasMax()).isTrue();
+    assertThat(first.getMin()).isEqualTo(-10.0);
+    assertThat(first.getMax()).isEqualTo(-2.5);
+
+    aggregatorHandle.recordDouble(-50.0, Attributes.empty(), Context.current());
+    ExponentialHistogramPointData second =
+        aggregatorHandle.aggregateThenMaybeReset(1, 2, Attributes.empty(), /* reset= */ true);
+    assertThat(second).isNotNull();
+    assertThat(second.hasMin()).isTrue();
+    assertThat(second.hasMax()).isTrue();
+    assertThat(second.getMin()).isEqualTo(-50.0);
+    assertThat(second.getMax()).isEqualTo(-50.0);
+  }
 }

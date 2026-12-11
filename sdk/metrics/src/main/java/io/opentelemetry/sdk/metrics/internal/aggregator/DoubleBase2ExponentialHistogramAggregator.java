@@ -117,8 +117,8 @@ public final class DoubleBase2ExponentialHistogramAggregator
       this.recordMinMax = recordMinMax;
       this.sum = 0;
       this.zeroCount = 0;
-      this.min = Double.MAX_VALUE;
-      this.max = -1;
+      this.min = Double.POSITIVE_INFINITY;
+      this.max = Double.NEGATIVE_INFINITY;
       this.count = 0;
       this.currentScale = maxScale;
       this.reusablePoint =
@@ -178,8 +178,8 @@ public final class DoubleBase2ExponentialHistogramAggregator
       if (reset) {
         this.sum = 0;
         this.zeroCount = 0;
-        this.min = Double.MAX_VALUE;
-        this.max = -1;
+        this.min = Double.POSITIVE_INFINITY;
+        this.max = Double.NEGATIVE_INFINITY;
         this.count = 0;
         this.currentScale = maxScale;
       }
@@ -240,12 +240,11 @@ public final class DoubleBase2ExponentialHistogramAggregator
       }
       count++;
 
-      int c = Double.compare(value, 0);
       DoubleBase2ExponentialHistogramBuckets buckets;
-      if (c == 0) {
+      if (value == 0.0) {
         zeroCount++;
         return;
-      } else if (c > 0) {
+      } else if (value > 0.0) {
         // Initialize positive buckets at current scale, if needed
         if (positiveBuckets == null) {
           positiveBuckets =
